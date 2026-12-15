@@ -137,7 +137,7 @@ class MainActivity : Screen() {
             return row
         }
     }
-    override fun onBackPressed() = confirm("要退出老人离线视频吗？","退出") { finish() }
+    override fun onBackPressed() = confirm("要退出 $title 吗？","退出") { finish() }
     override fun onDestroy() {
         generation++
         scanner.shutdownNow()
