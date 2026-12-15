@@ -4,6 +4,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LibraryTest {
+    @Test fun featureRespectsFolderAndResumeState() {
+        val a = Clip(1,"A","a.mp4",100,10,1)
+        val b = a.copy(id=2)
+        val items = listOf(a,b)
+        assertEquals(b, featuredClip(items,2) { 50 })
+        assertEquals(a, featuredClip(items,2) { if (it == b) 0 else 40 })
+        assertEquals(b, featuredClip(items,3) { if (it == b) 25 else 0 })
+        assertEquals(a, featuredClip(items,3) { 0 })
+    }
     @Test fun extensions() {
         listOf("MP4","MKV","avi","mov","WebM").forEach { assertTrue(visible("Movies","a.$it")) }
         assertFalse(visible("Movies","a.txt"))

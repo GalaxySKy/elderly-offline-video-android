@@ -3,23 +3,28 @@ package org.elder.video
 import android.Manifest.permission.*
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.os.*
-import android.provider.MediaStore
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.text.TextUtils
 import android.text.format.Formatter
-import android.util.Size
 import android.view.*
 import android.widget.*
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
 import java.text.SimpleDateFormat
 import java.util.*
 import java.util.concurrent.Executors
 
 class MainActivity : Screen() {
     private val scanner = Executors.newSingleThreadExecutor()
-    private val covers = Executors.newFixedThreadPool(2)
+    private val covers by lazy { Covers(applicationContext) }
+    private val date = SimpleDateFormat("yyyy.MM.dd", Locale.CHINA)
     private var generation = 0
-    private var list: ListView? = null
+    private var selected: Long? = null
+    private var libraryView: RecyclerView? = null
     private val permission get() = if (Build.VERSION.SDK_INT >= 33) READ_MEDIA_VIDEO else READ_EXTERNAL_STORAGE
-    private fun granted(p:String) = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
+    private fun granted(p: String) = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
     private fun ask() {
         requestPermissions(if (Build.VERSION.SDK_INT >= 34)
             arrayOf(permission, READ_MEDIA_VISUAL_USER_SELECTED) else arrayOf(permission),1)
@@ -34,114 +39,234 @@ class MainActivity : Screen() {
     }
     private fun show() {
         val version = ++generation
-        val old = list?.firstVisiblePosition ?: 0
-        val root = line()
-        page(root)
-        root.addView(label("我的视频",28))
-        root.addView(line(false).apply {
-            cell(action("刷新") { show() })
-            cell(action("设置") { startActivity(Intent(context, SettingsActivity::class.java)) })
-            cell(action("退出") { onBackPressed() })
-        })
-        if (!granted(permission)) {
-            val partial = Build.VERSION.SDK_INT >= 34 && granted(READ_MEDIA_VISUAL_USER_SELECTED)
-            root.addView(action(if (partial) "选择更多视频" else "允许读取本机视频") { ask() })
-            if (!partial) {
-                root.addView(label("只在手机上播放，不会上传。若没有出现授权提示，请在系统设置里允许读取视频。"))
-                root.addView(action("打开系统设置") {
+        val partial = !granted(permission) && Build.VERSION.SDK_INT >= 34 && granted(READ_MEDIA_VISUAL_USER_SELECTED)
+        if (!granted(permission) && !partial) {
+            libraryView = null
+            message("打开本机视频","允许读取视频后，就能在这里观看。视频只留在本机。",
+                action("允许读取视频") { ask() },
+                action("系统设置") {
                     startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                         android.net.Uri.parse("package:$packageName")))
                 })
-                return
-            }
+            return
         }
-        val status = label("正在查找视频…")
-        root.addView(status)
-        val folder = prefs.getString("folder","").orEmpty()
+        if (libraryView == null) page(label("正在查找视频…",22).apply { gravity = Gravity.CENTER })
+        val dir = prefs.getString("folder","").orEmpty()
         scanner.execute {
-            val result = runCatching { library(readClips(),folder) }
+            val result = runCatching { library(readClips(),dir) }
             runOnUiThread {
-                if (version != generation) return@runOnUiThread
-                val clips = result.getOrNull()
-                when {
-                    clips == null -> status.text = "读不到视频，请检查权限后刷新。"
-                    clips.isEmpty() -> {
-                        status.text = "没有找到视频。请把视频放到手机的 Movies 文件夹，稍后刷新。"
-                        if (folder.isNotEmpty()) root.addView(action("查看全部文件夹") {
-                            prefs.edit().remove("folder").apply()
-                            show()
-                        })
-                    }
-                    else -> {
-                        root.removeView(status)
-                        list = ListView(this).apply {
-                            divider = null
-                            dividerHeight = dp(10)
-                            setPadding(dp(10),dp(8),dp(10),dp(12))
-                            adapter = Cards(clips,version)
-                            setSelection(old.coerceAtMost(clips.lastIndex))
-                            setOnItemClickListener { _,_,pos,_ ->
-                                startActivity(Intent(context,WatchActivity::class.java)
-                                    .putExtra("id",clips[pos].id).putExtra("folder",clips[pos].folder))
-                            }
-                        }
-                        root.addView(list)
-                    }
+                if (version != generation || isFinishing) return@runOnUiThread
+                val items = result.getOrNull()
+                if (items.isNullOrEmpty()) {
+                    libraryView = null
+                    val extra = if (dir.isNotEmpty()) action("显示全部") {
+                        prefs.edit().remove("folder").apply()
+                        show()
+                    } else if (partial) action("选择视频") { ask() } else null
+                    message(if (items == null) "暂时读不到视频" else "还没有视频",
+                        if (items == null) "请检查视频权限，然后重试。" else "请把视频放入手机的 Movies 文件夹，然后刷新。",
+                        action("刷新视频") { show() },extra)
+                    return@runOnUiThread
                 }
+                val groups = items.groupBy { it.folder }.values.toList()
+                val featured = featuredClip(items, history.getLong("recent",-1)) { history.getLong(it.key,0) }
+                val restore = selected
+                selected = null
+                val row = groups.indexOfFirst { group -> group.any { it.id == restore } }
+                val feed = RecyclerView(this).apply {
+                    layoutManager = LinearLayoutManager(context)
+                    adapter = Shelves(featured,groups,partial,restore)
+                    if (row >= 0) scrollToPosition(row+1)
+                }
+                libraryView = feed
+                page(feed)
             }
         }
     }
-    inner class Cards(val items:List<Clip>, val version:Int) : BaseAdapter() {
-        val date = SimpleDateFormat("yyyy年M月d日", Locale.CHINA)
-        override fun getCount() = items.size
-        override fun getItem(position:Int) = items[position]
-        override fun getItemId(position:Int) = items[position].id
-        override fun getView(position:Int, recycled:View?, parent:ViewGroup):View {
-            val item = items[position]
-            val row = line()
-            if (items.getOrNull(position-1)?.folder != item.folder) row.addView(label(item.folder,22))
-            val card = line().apply {
-                background = surface(android.graphics.Color.WHITE)
-                setPadding(dp(6),dp(8),dp(6),dp(8))
-            }
-            row.addView(card)
-            val picture = ImageView(this@MainActivity).apply {
-                setImageResource(R.drawable.icon)
-                scaleType = ImageView.ScaleType.FIT_CENTER
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }
-            card.addView(line(false).apply {
-                addView(picture,dp(if (resources.configuration.screenWidthDp >= 600) 172 else 88),dp(86))
-                cell(label(item.name,22))
-            })
-            val length = if (item.duration > 0) clock(item.duration) else "时长未知"
-            card.addView(label("$length　${Formatter.formatFileSize(this@MainActivity,item.bytes)}　${date.format(Date(item.modified*1000))}"))
-            val time = history.getLong(item.key,0)
-            card.addView(label(if (time>0) "继续播放　${clock(time)}" else "点击播放",20,green))
-            row.addOnAttachStateChangeListener(object: View.OnAttachStateChangeListener {
-                override fun onViewDetachedFromWindow(v:View) {}
-                override fun onViewAttachedToWindow(v:View) {
-                    covers.execute {
-                        if (!v.isAttachedToWindow) return@execute
-                        val image = runCatching {
-                            if (Build.VERSION.SDK_INT >= 29) contentResolver.loadThumbnail(item.uri,Size(360,200),null)
-                            else MediaStore.Video.Thumbnails.getThumbnail(contentResolver,item.id,
-                                MediaStore.Video.Thumbnails.MINI_KIND,null)
-                        }.getOrNull()
-                        if (image != null) picture.post {
-                            if (version == generation) picture.setImageBitmap(image)
-                        }
+    private fun bar(refresh: Boolean = true) = line(false).apply {
+        setPadding(gutter,dp(2),gutter,dp(2))
+        addView(ImageView(context).apply { setImageResource(R.drawable.icon) },dp(30),dp(30))
+        cell(label("ABplayer",22).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP,22f)
+        })
+        fun nav(name:String, click:()->Unit) {
+            addView(action(name, click).apply { background = surface(Color.TRANSPARENT) })
+        }
+        if (refresh) nav("刷新") { show() }
+        nav("设置") { startActivity(Intent(context, SettingsActivity::class.java)) }
+        nav("退出") { onBackPressed() }
+    }
+    private fun message(title:String, detail:String, main:Button, other:Button?) {
+        val body = line().apply {
+            background = GradientDrawable(GradientDrawable.Orientation.TR_BL,
+                intArrayOf(0xff193e66.toInt(),night,night))
+            addView(bar(false))
+            val pad = gutter
+            addView(line().apply {
+                setPadding(pad,dp(25),pad,dp(28))
+                addView(label(title,32))
+                addView(label(detail,18,muted))
+                addView(Space(context),1,dp(18))
+                addView(line(false).apply {
+                    main.primary()
+                    addView(main)
+                    if (other != null) {
+                        addView(Space(context),dp(12),1)
+                        addView(other)
                     }
-                }
+                })
             })
-            return row
+        }
+        page(ScrollView(this).apply { isFillViewport = true; addView(body) })
+    }
+    private fun watch(item:Clip, fromShelf:Boolean = false) {
+        selected = if (fromShelf) item.id else null
+        startActivity(Intent(this,WatchActivity::class.java)
+            .putExtra("id",item.id).putExtra("folder",item.folder))
+    }
+    private fun metadata(item:Clip) = listOf(
+        if (item.duration > 0) clock(item.duration) else "时长未知",
+        Formatter.formatFileSize(this,item.bytes), date.format(Date(item.modified*1000))
+    ).joinToString("  ·  ")
+
+    private fun hero(item:Clip, partial:Boolean): View {
+        val pos = history.getLong(item.key,0)
+        val frame = FrameLayout(this)
+        val image = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            setBackgroundColor(0xff244870.toInt())
+        }
+        covers.load(image,item,true)
+        frame.addView(image,FrameLayout.LayoutParams(-1,-1).apply { leftMargin = resources.displayMetrics.widthPixels/4 })
+        fun shade(direction:GradientDrawable.Orientation, vararg colors:Int) {
+            frame.addView(View(this).apply { background = GradientDrawable(direction,colors) },-1,-1)
+        }
+        shade(GradientDrawable.Orientation.LEFT_RIGHT,night,night,0xb0090d15.toInt(),0x22090d15)
+        shade(GradientDrawable.Orientation.TOP_BOTTOM,0xe5090d15.toInt(),0,0,night)
+        val compact = resources.configuration.screenHeightDp <= 410 && size(18) * resources.configuration.fontScale < 22
+        frame.addView(line().apply {
+            minimumHeight = if (compact) dp(148) else
+                dp((resources.configuration.screenHeightDp * .53f).toInt().coerceIn(196,420))
+            addView(bar())
+            addView(Space(context),LinearLayout.LayoutParams(-1,0,1f))
+            addView(line().apply {
+                setPadding(gutter,0,gutter,dp(6))
+                val heading = label(item.name.substringBeforeLast('.'),if (compact) 24 else 30).apply {
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                }
+                val info = label(metadata(item),18,muted).apply { maxLines = 2 }
+                if (compact) addView(line(false).apply {
+                    cell(heading,1.1f)
+                    cell(info,1.4f)
+                }) else {
+                    addView(heading)
+                    addView(info)
+                }
+                addView(line(false).apply {
+                    addView(action(if (pos>0) "▶  继续播放  "+clock(pos) else "▶  立即播放") {
+                        watch(item)
+                    }.apply {
+                        primary()
+                        setPadding(dp(20),dp(4),dp(20),dp(4))
+                        setOnFocusChangeListener { _, focused ->
+                            if (focused) libraryView?.smoothScrollToPosition(0)
+                        }
+                        post { if (!isInTouchMode && libraryView?.hasFocus() == false) requestFocus() }
+                    })
+                    if (partial) addView(action("选择更多视频") { ask() })
+                })
+            })
+        },-1,-2)
+        return frame
+    }
+    private class Holder(view:View) : RecyclerView.ViewHolder(view)
+    private inner class Shelves(val feature:Clip, val groups:List<List<Clip>>, val partial:Boolean,
+                                val restore:Long?) : RecyclerView.Adapter<Holder>() {
+        override fun getItemCount() = groups.size+1
+        override fun getItemViewType(position:Int) = if (position == 0) 0 else 1
+        override fun onCreateViewHolder(parent:ViewGroup,type:Int):Holder {
+            val view = if (type==0) hero(feature,partial) else line().apply {
+                addView(label("",22).apply {
+                    setPadding(gutter,dp(7),gutter,dp(6))
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.START
+                })
+                addView(RecyclerView(context).apply {
+                    layoutManager = LinearLayoutManager(context,RecyclerView.HORIZONTAL,false)
+                    clipToPadding = false
+                    setPadding(gutter-dp(4),0,gutter,dp(8))
+                    isNestedScrollingEnabled = false
+                },-1,-2)
+            }
+            view.layoutParams = RecyclerView.LayoutParams(-1,-2)
+            return Holder(view)
+        }
+        override fun onBindViewHolder(holder:Holder,position:Int) {
+            if (position==0) return
+            val group = groups[position-1]
+            val box = holder.itemView as LinearLayout
+            (box.getChildAt(0) as TextView).text = group.first().folder
+            val rail = box.getChildAt(1) as RecyclerView
+            rail.adapter = Cards(group)
+            val index = group.indexOfFirst { it.id == restore }
+            (rail.layoutManager as LinearLayoutManager).scrollToPositionWithOffset(index.coerceAtLeast(0),0)
+            if (index >= 0) rail.post {
+                if (!rail.isInTouchMode) rail.findViewHolderForAdapterPosition(index)?.itemView?.requestFocus()
+            }
+        }
+    }
+    private inner class Cards(val items:List<Clip>) : RecyclerView.Adapter<Holder>() {
+        override fun getItemCount() = items.size
+        override fun onCreateViewHolder(parent:ViewGroup,type:Int):Holder {
+            val width = dp((resources.configuration.screenWidthDp * .31f).toInt().coerceIn(186,340))
+            return Holder(line().apply {
+                layoutParams = RecyclerView.LayoutParams(width,-2).apply { marginEnd = dp(8) }
+                setPadding(dp(4),dp(4),dp(4),dp(4))
+                isFocusable = true
+                background = surface(Color.TRANSPARENT,16)
+                addView(FrameLayout(context).apply {
+                    background = shape(panelColor,12)
+                    clipToOutline = true
+                    addView(ImageView(context).apply { scaleType = ImageView.ScaleType.CENTER_CROP },-1,-1)
+                    addView(label("").apply {
+                        background = shape(0xd9000000.toInt(),6)
+                    },FrameLayout.LayoutParams(-2,-2,Gravity.BOTTOM or Gravity.END).apply {
+                        setMargins(0,0,dp(6),dp(8))
+                    })
+                    addView(ProgressBar(context,null,android.R.attr.progressBarStyleHorizontal).apply {
+                        max = 1000
+                        progressTintList = android.content.res.ColorStateList.valueOf(accent)
+                    },FrameLayout.LayoutParams(-1,dp(8),Gravity.BOTTOM))
+                },-1,(width-dp(8))*9/16)
+                addView(label("",22).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+                addView(label("",18,muted).apply { maxLines = 2 })
+            })
+        }
+        override fun onBindViewHolder(holder:Holder,position:Int) {
+            val item = items[position]
+            val card = holder.itemView as LinearLayout
+            val frame = card.getChildAt(0) as FrameLayout
+            covers.load(frame.getChildAt(0) as ImageView,item)
+            val pos = history.getLong(item.key,0)
+            (frame.getChildAt(1) as TextView).text = if (item.duration>0) clock(item.duration) else "时长未知"
+            (frame.getChildAt(2) as ProgressBar).apply {
+                visibility = if (pos>0 && item.duration>0) View.VISIBLE else View.GONE
+                progress = (pos*1000/item.duration.coerceAtLeast(1)).toInt()
+            }
+            (card.getChildAt(1) as TextView).text = item.name
+            (card.getChildAt(2) as TextView).text = metadata(item).substringAfter("  ·  ")
+            card.contentDescription = item.name+"，"+metadata(item)+if (pos>0) "，继续播放 "+clock(pos) else "，播放"
+            card.setOnClickListener { watch(item,true) }
         }
     }
     override fun onBackPressed() = confirm("要退出 $title 吗？","退出") { finish() }
     override fun onDestroy() {
         generation++
         scanner.shutdownNow()
-        covers.shutdownNow()
+        covers.close()
         super.onDestroy()
     }
 }

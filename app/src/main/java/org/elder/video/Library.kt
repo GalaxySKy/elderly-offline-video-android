@@ -22,6 +22,11 @@ fun clock(ms: Long): String {
 fun bookmark(position: Long, duration: Long): Long =
     if (position <= 0 || duration > 0 && position >= duration) 0 else position
 
+fun featuredClip(items: List<Clip>, recent: Long, progress: (Clip) -> Long): Clip =
+    items.firstOrNull { it.id == recent && progress(it) > 0 }
+        ?: items.firstOrNull { progress(it) > 0 }
+        ?: items.first()
+
 fun library(items: List<Clip>, folder: String) = items
     .filter { (folder.isEmpty() || folder == it.folder) && visible(it.folder,it.name) }
     .sortedWith(compareBy<Clip> { it.folder }.thenBy { it.name.lowercase() })

@@ -14,6 +14,7 @@ class WatchActivity : Screen(), Player.Listener {
     private lateinit var play: Button
     private lateinit var title: TextView
     private lateinit var time: TextView
+    private lateinit var timeline: ProgressBar
     private val handler = Handler(Looper.getMainLooper())
     private var player: ExoPlayer? = null
     private var clips = emptyList<Clip>()
@@ -24,25 +25,35 @@ class WatchActivity : Screen(), Player.Listener {
         override fun run() {
             val p = player ?: return
             time.text = clock(p.currentPosition)+" / "+clock(p.duration)
+            timeline.progress = if (p.duration > 0) (p.currentPosition*1000/p.duration).toInt() else 0
             handler.postDelayed(this,1000)
         }
     }
     override fun onCreate(state:Bundle?) {
         super.onCreate(state)
-        val root = line()
-        val top = line(false)
-        top.cell(action("返回") { finish() })
-        title = label("正在打开…",22).apply { maxLines = 2 }
-        top.cell(title,2f)
-        root.addView(top)
-        video = PlayerView(this).apply { useController = false }
-        val frame = FrameLayout(this)
-        frame.setBackgroundColor(Color.BLACK)
-        frame.addView(video)
-        root.addView(frame, LinearLayout.LayoutParams(-1,0,1f))
-        val panel = line()
-        time = label("",18)
-        panel.addView(time)
+        val root = FrameLayout(this)
+        video = PlayerView(this).apply {
+            useController = false
+            isFocusable = false
+            setBackgroundColor(Color.BLACK)
+        }
+        root.addView(video,-1,-1)
+        val top = line(false).apply {
+            setPadding(gutter,dp(7),gutter,dp(16))
+            background = android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(0xf2090d15.toInt(),0xbb090d15.toInt(),0))
+        }
+        top.addView(action("返回") { finish() })
+        title = label("正在打开…",22).apply {
+            gravity = Gravity.CENTER
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        top.cell(title)
+        top.addView(action("全屏") { setFull(true) })
+        root.addView(top,-1,-2)
+
         play = action("播放") {
             val p = player ?: return@action
             if (p.playerError != null) open()
@@ -51,37 +62,56 @@ class WatchActivity : Screen(), Player.Listener {
                 if (p.playbackState == Player.STATE_ENDED) p.seekTo(0)
                 p.play()
             }
+        }.apply { primary() }
+        val panel = line().apply {
+            setPadding(gutter,dp(22),gutter,dp(12))
+            background = android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.BOTTOM_TOP,
+                intArrayOf(0xff090d15.toInt(),0xe5090d15.toInt(),0))
+        }
+        time = label("")
+        timeline = ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply {
+            max = 1000
+            progressTintList = android.content.res.ColorStateList.valueOf(accent)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
         panel.addView(line(false).apply {
-            cell(action("快退10秒") { player?.seekBack() })
-            cell(play)
-            cell(action("快进10秒") { player?.seekForward() })
+            cell(timeline)
+            addView(time)
         })
-        val controls = ScrollView(this).apply { addView(panel) }
-        val leave = action("退出全屏") { setFull(false) }
-        frame.addView(leave,FrameLayout.LayoutParams(-2,-2,Gravity.END or Gravity.BOTTOM))
-        fun toggle(value:Boolean) {
+        val buttons = line(false)
+        val compact = resources.configuration.screenWidthDp < 570
+        val actions = listOf(
+            action("上一集") { change(-1) },
+            action(if (compact) "快退" else "快退10秒") { player?.seekBack() },
+            play,
+            action(if (compact) "快进" else "快进10秒") { player?.seekForward() },
+            action("下一集") { change(1) }
+        )
+        actions.forEach { button ->
+            button.setPadding(dp(3),dp(4),dp(3),dp(4))
+            buttons.cell(button)
+        }
+        panel.addView(buttons)
+        root.addView(panel,FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM))
+        val leave = action("退出全屏") { setFull(false) }.apply {
+            background = surface(0xb3090d15.toInt())
+        }
+        root.addView(leave,FrameLayout.LayoutParams(-2,-2,Gravity.END or Gravity.TOP).apply {
+            setMargins(gutter,dp(8),gutter,0)
+        })
+        fullscreen = { value ->
             full = value
             top.visibility = if (value) View.GONE else View.VISIBLE
-            controls.visibility = top.visibility
+            panel.visibility = top.visibility
             leave.visibility = if (value) View.VISIBLE else View.GONE
             window.decorView.systemUiVisibility = if (value) View.SYSTEM_UI_FLAG_FULLSCREEN or
                 View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY else 0
+            if (value) leave.requestFocus() else play.requestFocus()
         }
-        fullscreen = ::toggle
-        toggle(false)
-        panel.addView(line(false).apply {
-            cell(action("上一集") { change(-1) })
-            cell(action("全屏") { toggle(true) })
-            cell(action("下一集") { change(1) })
-        })
-        root.addView(controls,LinearLayout.LayoutParams(-1,-2))
-        root.addOnLayoutChangeListener { _,_,_,_,_,_,_,_,_ ->
-            val limit = root.height * 42 / 100
-            val h = if (panel.height > limit && limit > 0) limit else -2
-            if (controls.layoutParams.height != h) controls.layoutParams = controls.layoutParams.apply { height = h }
-        }
+        video.setOnClickListener { setFull(!full) }
         page(root)
+        setFull(false)
         val light = prefs.getInt("light",0)
         if (light > 0) window.attributes = window.attributes.apply { screenBrightness = light.coerceAtLeast(5)/100f }
         val id = state?.getLong("current") ?: intent.getLongExtra("id",-1)
@@ -99,6 +129,20 @@ class WatchActivity : Screen(), Player.Listener {
     }
     private lateinit var fullscreen:(Boolean)->Unit
     private fun setFull(value:Boolean) = fullscreen(value)
+    override fun onKeyDown(keyCode:Int, event:KeyEvent):Boolean {
+        val p = player ?: return super.onKeyDown(keyCode,event)
+        when (keyCode) {
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> play.performClick()
+            KeyEvent.KEYCODE_MEDIA_PAUSE -> p.pause()
+            KeyEvent.KEYCODE_MEDIA_PLAY -> p.play()
+            KeyEvent.KEYCODE_MEDIA_REWIND -> p.seekBack()
+            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> p.seekForward()
+            KeyEvent.KEYCODE_MEDIA_PREVIOUS -> change(-1)
+            KeyEvent.KEYCODE_MEDIA_NEXT -> change(1)
+            else -> return super.onKeyDown(keyCode,event)
+        }
+        return true
+    }
     override fun onBackPressed() { if (full) setFull(false) else finish() }
     override fun onSaveInstanceState(out:Bundle) {
         super.onSaveInstanceState(out)
@@ -123,6 +167,7 @@ class WatchActivity : Screen(), Player.Listener {
         val p = player ?: return
         title.text = item.name
         p.setMediaItem(MediaItem.fromUri(item.uri),history.getLong(item.key,0))
+        history.edit().putLong("recent",item.id).apply()
         p.prepare()
         p.playWhenReady = resume
     }

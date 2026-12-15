@@ -8,9 +8,9 @@
     <application android:label="ABplayer" android:allowBackup="false"
         android:icon="@drawable/icon" android:theme="@style/AppTheme"
         android:enableOnBackInvokedCallback="false">
-        <activity android:name=".WatchActivity" android:configChanges="orientation|screenSize|smallestScreenSize|keyboardHidden"/>
-        <activity android:name=".SettingsActivity"/>
-        <activity android:name=".MainActivity" android:exported="true">
+        <activity android:name=".WatchActivity" android:screenOrientation="sensorLandscape" android:configChanges="orientation|screenSize|smallestScreenSize|keyboardHidden"/>
+        <activity android:name=".SettingsActivity" android:screenOrientation="sensorLandscape"/>
+        <activity android:name=".MainActivity" android:screenOrientation="sensorLandscape" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
