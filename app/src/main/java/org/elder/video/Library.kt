@@ -22,9 +22,23 @@ fun clock(ms: Long): String {
 fun bookmark(position: Long, duration: Long): Long =
     if (position <= 0 || duration > 0 && position >= duration) 0 else position
 
-fun featuredClip(items: List<Clip>, recent: Long, progress: (Clip) -> Long): Clip =
+/** A full-width swipe covers at most two minutes. The time bar covers the whole file. */
+fun swipeTime(start: Long, duration: Long, fraction: Double): Long {
+    if (duration <= 0) return start
+    return (start + (duration.coerceAtMost(120_000L) * fraction).toLong()).coerceIn(0,duration)
+}
+
+fun folderNames(paths: List<String>): Map<String,String> {
+    val counts = paths.groupingBy { it.substringAfterLast('/') }.eachCount()
+    return paths.associateWith { path ->
+        val short = path.substringAfterLast('/')
+        if (counts[short] == 1) short else path
+    }
+}
+
+fun featuredClip(items: List<Clip>, recent: Long, updated: (Clip) -> Long = { 0 }, progress: (Clip) -> Long): Clip =
     items.firstOrNull { it.id == recent && progress(it) > 0 }
-        ?: items.firstOrNull { progress(it) > 0 }
+        ?: items.asSequence().filter { progress(it) > 0 }.maxByOrNull(updated)
         ?: items.first()
 
 fun library(items: List<Clip>, folder: String) = items

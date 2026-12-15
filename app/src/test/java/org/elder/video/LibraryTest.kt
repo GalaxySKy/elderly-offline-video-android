@@ -4,6 +4,28 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LibraryTest {
+    @Test fun swipeBothWaysAndClamp() {
+        assertEquals(30000L, swipeTime(20000,40000,.25))
+        assertEquals(10000L, swipeTime(20000,40000,-.25))
+        assertEquals(0L, swipeTime(2000,40000,-.9))
+        assertEquals(40000L, swipeTime(39000,40000,.9))
+    }
+    @Test fun longAndUnknownVideo() {
+        assertEquals(65000L, swipeTime(5000,7200000,.5))
+        assertEquals(5000L, swipeTime(5000,-1,.75))
+    }
+    @Test fun ambiguousFoldersKeepPaths() {
+        val names = folderNames(listOf("A/旅行","B/旅行","B/家庭"))
+        assertEquals("家庭",names["B/家庭"])
+        assertEquals("A/旅行",names["A/旅行"])
+        assertEquals("B/旅行",names["B/旅行"])
+    }
+    @Test fun mostRecentUnfinishedWhenLastClipEnded() {
+        val a = Clip(1,"A","a.mp4",100,10,1)
+        val b = a.copy(id=2)
+        val c = a.copy(id=3)
+        assertEquals(b, featuredClip(listOf(a,b,c),3,{ it.id }) { if (it==c) 0 else 10 })
+    }
     @Test fun featureRespectsFolderAndResumeState() {
         val a = Clip(1,"A","a.mp4",100,10,1)
         val b = a.copy(id=2)

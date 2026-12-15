@@ -22,6 +22,9 @@ class MainActivity : Screen() {
     private val date = SimpleDateFormat("yyyy.MM.dd", Locale.CHINA)
     private var generation = 0
     private var selected: Long? = null
+    private var activeFolder: String? = null
+    private var defaultFolder: String? = null
+    private var folders = emptyMap<String,String>()
     private var libraryView: RecyclerView? = null
     private val permission get() = if (Build.VERSION.SDK_INT >= 33) READ_MEDIA_VIDEO else READ_EXTERNAL_STORAGE
     private fun granted(p: String) = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
@@ -53,48 +56,78 @@ class MainActivity : Screen() {
         if (libraryView == null) page(label("正在查找视频…",22).apply { gravity = Gravity.CENTER })
         val dir = prefs.getString("folder","").orEmpty()
         scanner.execute {
-            val result = runCatching { library(readClips(),dir) }
+            val result = runCatching { readClips() }
             runOnUiThread {
                 if (version != generation || isFinishing) return@runOnUiThread
-                val items = result.getOrNull()
-                if (items.isNullOrEmpty()) {
+                val all = result.getOrNull()
+                if (all.isNullOrEmpty()) {
                     libraryView = null
                     val extra = if (dir.isNotEmpty()) action("显示全部") {
                         prefs.edit().remove("folder").apply()
                         show()
                     } else if (partial) action("选择视频") { ask() } else null
-                    message(if (items == null) "暂时读不到视频" else "还没有视频",
-                        if (items == null) "请检查视频权限，然后重试。" else "请把视频放入手机的 Movies 文件夹，然后刷新。",
+                    message(if (all == null) "暂时读不到视频" else "还没有视频",
+                        if (all == null) "请检查视频权限，然后重试。" else "请把视频放入手机的 Movies 文件夹，然后刷新。",
                         action("刷新视频") { show() },extra)
                     return@runOnUiThread
                 }
-                val groups = items.groupBy { it.folder }.values.toList()
-                val featured = featuredClip(items, history.getLong("recent",-1)) { history.getLong(it.key,0) }
-                val restore = selected
-                selected = null
-                val row = groups.indexOfFirst { group -> group.any { it.id == restore } }
-                val feed = RecyclerView(this).apply {
-                    layoutManager = LinearLayoutManager(context)
-                    adapter = Shelves(featured,groups,partial,restore)
-                    if (row >= 0) scrollToPosition(row+1)
-                }
-                libraryView = feed
-                page(feed)
+                if (defaultFolder != dir) activeFolder = dir
+                defaultFolder = dir
+                folders = folderNames(all.map { it.folder }.distinct())
+                if (activeFolder !in folders) activeFolder = ""
+                display(all,partial)
             }
         }
     }
-    private fun bar(refresh: Boolean = true) = line(false).apply {
+    private fun display(all:List<Clip>, partial:Boolean) {
+        val items = if (activeFolder.isNullOrEmpty()) all else all.filter { it.folder == activeFolder }
+        val groups = items.groupBy { it.folder }.values.toList()
+        val featured = featuredClip(items, history.getLong("recent",-1),
+            { history.getLong("time:"+it.key,0) }) { history.getLong(it.key,0) }
+        val restore = selected
+        selected = null
+        val row = groups.indexOfFirst { group -> group.any { it.id == restore } }
+        val feed = RecyclerView(this).apply {
+            layoutManager = LinearLayoutManager(context)
+            adapter = Shelves(featured,groups,partial,restore,all)
+            if (row >= 0) scrollToPosition(row+1)
+        }
+        libraryView = feed
+        page(feed)
+    }
+    private fun bar(all:List<Clip>? = null, partial:Boolean = false) = line(false).apply {
         setPadding(gutter,dp(2),gutter,dp(2))
         addView(ImageView(context).apply { setImageResource(R.drawable.icon) },dp(30),dp(30))
-        cell(label("ABplayer",22).apply {
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-            setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP,22f)
-        })
+        if (all == null) cell(label("ABplayer",22))
+        else {
+            if (resources.configuration.screenWidthDp >= 840) addView(label("ABplayer",22))
+            val tabs = line(false)
+            val scroll = HorizontalScrollView(context).apply {
+                isHorizontalScrollBarEnabled = false
+                addView(tabs)
+            }
+            cell(scroll)
+            for ((path,name) in mapOf("" to "全部") + folders) {
+                val tab = action(name) {
+                    if (activeFolder != path) {
+                        activeFolder = path
+                        display(all,partial)
+                    }
+                }.apply {
+                    maxLines = 1
+                    maxWidth = dp(206)
+                    ellipsize = TextUtils.TruncateAt.MIDDLE
+                    isSelected = path == activeFolder
+                    if (isSelected) primary() else background = surface(0xb0202836.toInt(),28)
+                }
+                tabs.addView(tab,LinearLayout.LayoutParams(-2,-2).apply { marginStart = dp(7) })
+                if (tab.isSelected) scroll.post { scroll.scrollTo((tab.right-scroll.width).coerceAtLeast(0),0) }
+            }
+        }
         fun nav(name:String, click:()->Unit) {
             addView(action(name, click).apply { background = surface(Color.TRANSPARENT) })
         }
-        if (refresh) nav("刷新") { show() }
+        if (all != null) nav("刷新") { show() }
         nav("设置") { startActivity(Intent(context, SettingsActivity::class.java)) }
         nav("退出") { onBackPressed() }
     }
@@ -102,7 +135,7 @@ class MainActivity : Screen() {
         val body = line().apply {
             background = GradientDrawable(GradientDrawable.Orientation.TR_BL,
                 intArrayOf(0xff193e66.toInt(),night,night))
-            addView(bar(false))
+            addView(bar())
             val pad = gutter
             addView(line().apply {
                 setPadding(pad,dp(25),pad,dp(28))
@@ -131,7 +164,7 @@ class MainActivity : Screen() {
         Formatter.formatFileSize(this,item.bytes), date.format(Date(item.modified*1000))
     ).joinToString("  ·  ")
 
-    private fun hero(item:Clip, partial:Boolean): View {
+    private fun hero(item:Clip, partial:Boolean, all:List<Clip>): View {
         val pos = history.getLong(item.key,0)
         val frame = FrameLayout(this)
         val image = ImageView(this).apply {
@@ -149,7 +182,7 @@ class MainActivity : Screen() {
         frame.addView(line().apply {
             minimumHeight = if (compact) dp(148) else
                 dp((resources.configuration.screenHeightDp * .53f).toInt().coerceIn(196,420))
-            addView(bar())
+            addView(bar(all,partial))
             addView(Space(context),LinearLayout.LayoutParams(-1,0,1f))
             addView(line().apply {
                 setPadding(gutter,0,gutter,dp(6))
@@ -184,11 +217,11 @@ class MainActivity : Screen() {
     }
     private class Holder(view:View) : RecyclerView.ViewHolder(view)
     private inner class Shelves(val feature:Clip, val groups:List<List<Clip>>, val partial:Boolean,
-                                val restore:Long?) : RecyclerView.Adapter<Holder>() {
+                                val restore:Long?, val all:List<Clip>) : RecyclerView.Adapter<Holder>() {
         override fun getItemCount() = groups.size+1
         override fun getItemViewType(position:Int) = if (position == 0) 0 else 1
         override fun onCreateViewHolder(parent:ViewGroup,type:Int):Holder {
-            val view = if (type==0) hero(feature,partial) else line().apply {
+            val view = if (type==0) hero(feature,partial,all) else line().apply {
                 addView(label("",22).apply {
                     setPadding(gutter,dp(7),gutter,dp(6))
                     maxLines = 1
@@ -208,7 +241,7 @@ class MainActivity : Screen() {
             if (position==0) return
             val group = groups[position-1]
             val box = holder.itemView as LinearLayout
-            (box.getChildAt(0) as TextView).text = group.first().folder
+            (box.getChildAt(0) as TextView).text = "${folders[group.first().folder]}  ·  ${group.size} 部"
             val rail = box.getChildAt(1) as RecyclerView
             rail.adapter = Cards(group)
             val index = group.indexOfFirst { it.id == restore }
@@ -251,7 +284,11 @@ class MainActivity : Screen() {
             val frame = card.getChildAt(0) as FrameLayout
             covers.load(frame.getChildAt(0) as ImageView,item)
             val pos = history.getLong(item.key,0)
-            (frame.getChildAt(1) as TextView).text = if (item.duration>0) clock(item.duration) else "时长未知"
+            (frame.getChildAt(1) as TextView).text = when {
+                pos > 0 -> "看到 "+clock(pos)
+                item.duration > 0 -> clock(item.duration)
+                else -> "时长未知"
+            }
             (frame.getChildAt(2) as ProgressBar).apply {
                 visibility = if (pos>0 && item.duration>0) View.VISIBLE else View.GONE
                 progress = (pos*1000/item.duration.coerceAtLeast(1)).toInt()

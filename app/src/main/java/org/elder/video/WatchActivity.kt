@@ -14,7 +14,8 @@ class WatchActivity : Screen(), Player.Listener {
     private lateinit var play: Button
     private lateinit var title: TextView
     private lateinit var time: TextView
-    private lateinit var timeline: ProgressBar
+    private lateinit var seeking: Seeking
+    private var lastSaved = 0L
     private val handler = Handler(Looper.getMainLooper())
     private var player: ExoPlayer? = null
     private var clips = emptyList<Clip>()
@@ -24,9 +25,9 @@ class WatchActivity : Screen(), Player.Listener {
     private val tick = object : Runnable {
         override fun run() {
             val p = player ?: return
-            time.text = clock(p.currentPosition)+" / "+clock(p.duration)
-            timeline.progress = if (p.duration > 0) (p.currentPosition*1000/p.duration).toInt() else 0
-            handler.postDelayed(this,1000)
+            seeking.update()
+            if (p.isPlaying && SystemClock.elapsedRealtime() - lastSaved >= 5000) save()
+            handler.postDelayed(this,500)
         }
     }
     override fun onCreate(state:Bundle?) {
@@ -64,17 +65,26 @@ class WatchActivity : Screen(), Player.Listener {
             }
         }.apply { primary() }
         val panel = line().apply {
-            setPadding(gutter,dp(22),gutter,dp(12))
+            setPadding(gutter,dp(4),gutter,dp(8))
             background = android.graphics.drawable.GradientDrawable(
                 android.graphics.drawable.GradientDrawable.Orientation.BOTTOM_TOP,
                 intArrayOf(0xff090d15.toInt(),0xe5090d15.toInt(),0))
         }
         time = label("")
-        timeline = ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply {
-            max = 1000
+        val timeline = SeekBar(this).apply {
+            minimumHeight = dp(56)
+            contentDescription = "播放进度，左右拖动调整时间"
             progressTintList = android.content.res.ColorStateList.valueOf(accent)
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            thumbTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
+            isEnabled = false
         }
+        val hint = label("",24).apply {
+            background = shape(0xed09111d.toInt())
+            setPadding(dp(22),dp(10),dp(22),dp(10))
+            visibility = View.GONE
+        }
+        root.addView(hint,FrameLayout.LayoutParams(-2,-2,Gravity.CENTER))
+        seeking = Seeking(video,timeline,time,hint,{ player },::save)
         panel.addView(line(false).apply {
             cell(timeline)
             addView(time)
@@ -165,6 +175,7 @@ class WatchActivity : Screen(), Player.Listener {
     private fun open() {
         val item = clips.getOrNull(index) ?: return
         val p = player ?: return
+        seeking.cancel()
         title.text = item.name
         p.setMediaItem(MediaItem.fromUri(item.uri),history.getLong(item.key,0))
         history.edit().putLong("recent",item.id).apply()
@@ -176,7 +187,8 @@ class WatchActivity : Screen(), Player.Listener {
         val p = player ?: return
         if (p.playerError == null && p.currentMediaItem != null) {
             val pos = if (p.playbackState == Player.STATE_ENDED) 0 else bookmark(p.currentPosition,p.duration)
-            history.edit().putLong(item.key,pos).apply()
+            lastSaved = SystemClock.elapsedRealtime()
+            history.edit().putLong(item.key,pos).putLong("time:"+item.key,System.currentTimeMillis()).apply()
         }
     }
     private fun change(step:Int) {
@@ -190,6 +202,7 @@ class WatchActivity : Screen(), Player.Listener {
         open()
     }
     override fun onEvents(p:Player,events:Player.Events) {
+        seeking.update()
         video.keepScreenOn = p.isPlaying
         play.text = when {
             p.playerError != null -> "重试"
@@ -197,13 +210,15 @@ class WatchActivity : Screen(), Player.Listener {
             p.playWhenReady -> "暂停"
             else -> "播放"
         }
-        if (p.playbackState == Player.STATE_ENDED || !p.playWhenReady) save()
+        if (p.playbackState == Player.STATE_ENDED || !p.playWhenReady ||
+            events.contains(Player.EVENT_POSITION_DISCONTINUITY)) save()
     }
     override fun onPlayerError(error: PlaybackException) {
         setFull(false)
         title.text = "无法播放，请换一个视频"
     }
     override fun onStop() {
+        seeking.cancel()
         save()
         resume = player?.playWhenReady == true
         handler.removeCallbacks(tick)
